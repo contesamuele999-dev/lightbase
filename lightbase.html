@@ -132,6 +132,18 @@ input[type=range]::-moz-range-thumb{width:11px; height:11px; border-radius:50%; 
 .wmcell:hover{border-color:#666; color:#ddd;}
 .wmcell.active{background:var(--accent); border-color:var(--accent); color:#fff;}
 #wmbody.disabled{opacity:.45; pointer-events:none;}
+/* ---- Sovrapposizioni (overlay foto) ---- */
+#overlayedit{position:absolute; touch-action:none; cursor:move;}
+.ovitem{display:flex; align-items:center; gap:6px; padding:4px 6px; border:1px solid var(--border); border-radius:4px; margin-bottom:4px; cursor:pointer; background:var(--bg2);}
+.ovitem:hover{border-color:#555;}
+.ovitem.active{border-color:var(--accent); background:var(--bg3);}
+.ovitem canvas{width:34px; height:34px; object-fit:contain; background:#111; border-radius:3px; flex-shrink:0;}
+.ovitem .ovname{flex:1; font-size:11px; color:var(--txt); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+.ovitem .ovx{color:#b7b7b7; font-size:14px; padding:0 4px; border-radius:3px;}
+.ovitem .ovx:hover{background:#c0392b; color:#fff;}
+#overlayempty{font-size:11px; color:#777; margin-bottom:6px;}
+#overlayctrl.disabled{opacity:.45; pointer-events:none;}
+#overlayhint{font-size:10px; color:#777; margin:6px 0 2px;}
 ::-webkit-scrollbar{width:8px;} ::-webkit-scrollbar-thumb{background:#3a3a3a; border-radius:4px;} ::-webkit-scrollbar-track{background:transparent;}
 </style>
 </head>
@@ -163,6 +175,7 @@ input[type=range]::-moz-range-thumb{width:11px; height:11px; border-radius:50%; 
     <div id="canvaswrap">
       <canvas id="preview"></canvas>
       <canvas id="localoverlay" class="hidden"></canvas>
+      <canvas id="overlayedit" class="hidden"></canvas>
       <div id="brushcursor"></div>
       <div id="droptip">
         <div class="big">Trascina qui una o più foto</div>
@@ -259,6 +272,27 @@ input[type=range]::-moz-range-thumb{width:11px; height:11px; border-radius:50%; 
         </div>
       </div>
     </div></details>
+    <details class="sec"><summary>Sovrapponi foto</summary><div class="secbody">
+      <button class="btn primary" id="btnAddOverlay" style="width:100%; margin-bottom:8px">➕ Aggiungi immagine sopra</button>
+      <input type="file" id="overlayfile" accept="image/*" multiple class="hidden">
+      <div id="overlayempty">Nessuna immagine sovrapposta. Aggiungine una: potrai spostarla, ridimensionarla e ruotarla.</div>
+      <div id="overlaylist"></div>
+      <div id="overlayctrl" class="disabled">
+        <div class="sl"><div class="row"><span>Dimensione</span><span class="val" id="ovSizeVal">40%</span></div>
+          <input type="range" id="ovSize" min="3" max="300" step="1" value="40"></div>
+        <div class="sl"><div class="row"><span>Rotazione</span><span class="val" id="ovRotVal">0°</span></div>
+          <input type="range" id="ovRot" min="-180" max="180" step="1" value="0"></div>
+        <div class="sl"><div class="row"><span>Opacità</span><span class="val" id="ovOpacityVal">100</span></div>
+          <input type="range" id="ovOpacity" min="0" max="100" step="1" value="100"></div>
+        <div class="btnrow" style="margin-top:6px">
+          <button class="btn" id="btnOverlayDup">⧉ Duplica</button>
+          <button class="btn" id="btnOverlayFront">⤒ Avanti</button>
+          <button class="btn" id="btnOverlayDel">🗑 Elimina</button>
+        </div>
+        <button class="btn" id="btnOverlayAll" style="width:100%; margin-top:6px">⧉ Applica sovrapposizioni alle selezionate</button>
+        <div id="overlayhint">Trascina l'immagine sul canvas per spostarla. Usa la rotellina del mouse sopra l'immagine per ridimensionarla.</div>
+      </div>
+    </div></details>
     <details class="sec"><summary>Strumenti locali</summary><div class="secbody">
       <div class="btnrow">
         <button class="btn toolbtn" id="btnBrush" title="Dipingi una zona e regolala con gli slot qui sotto">🖌 Pennello</button>
@@ -327,6 +361,7 @@ const state = {
   crop: null,          // {x,y,w,h} frazioni 0..1 dello spazio ruotato
   local: newLocal(),   // {dabs:[{x,y,r,erase}], params:{...}}  coordinate normalizzate 0..1
   redeye: [],          // [{x,y,r}] coordinate normalizzate 0..1
+  overlays: [],        // [{img,name,w,h,cx,cy,scale,rot,opacity}] immagini sovrapposte (coord. normalizzate)
   showOriginal: false, // confronto prima/dopo
   history: [],
   histIndex: -1,
@@ -444,8 +479,26 @@ function renderPhotoProcessed(photo, maxDim){
   if(photo.redeye && photo.redeye.length) applyRedeye(img, c.width, c.height, photo.redeye);
   sharpenImageData(img, photo.params.sharpen);
   ctx.putImageData(img,0,0);
+  drawOverlays(ctx, c.width, c.height, photo.overlays);
   drawWatermark(ctx, c.width, c.height);
   return c;
+}
+
+// disegna le immagini sovrapposte su un contesto 2D (coordinate normalizzate rispetto all'immagine finale)
+function drawOverlays(ctx, W, H, overlays){
+  if(!overlays || !overlays.length) return;
+  for(const o of overlays){
+    if(!o.img || !o.img.width) continue;
+    const ow=Math.max(1, o.scale*W);
+    const oh=Math.max(1, ow*(o.h/o.w));
+    ctx.save();
+    ctx.globalAlpha=Math.max(0,Math.min(1, o.opacity==null?1:o.opacity));
+    ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+    ctx.translate(o.cx*W, o.cy*H);
+    if(o.rot) ctx.rotate(o.rot*Math.PI/180);
+    ctx.drawImage(o.img, -ow/2, -oh/2, ow, oh);
+    ctx.restore();
+  }
 }
 function rebuildPreviewSrc(){
   const wrap=$('#canvaswrap');
@@ -773,11 +826,13 @@ function render(){
     if(state.redeye.length) applyRedeye(img, cv.width, cv.height, state.redeye);
     sharpenImageData(img, state.params.sharpen);
     ctx.putImageData(img,0,0);
+    if(!cropMode) drawOverlays(ctx, cv.width, cv.height, state.overlays);
     if(!cropMode) drawWatermark(ctx, cv.width, cv.height);
     drawHistogram(img);
   }
   if(cropMode) positionCropOverlay();
   updateMaskOverlay();
+  updateOverlayEdit();
 }
 
 /* ---------- Istogramma ---------- */
@@ -1039,6 +1094,28 @@ const WM_DEFAULT_FONTS = ['Arial','Helvetica','Times New Roman','Georgia','Garam
   'Impact','Comic Sans MS','Palatino Linotype','Franklin Gothic Medium','Century Gothic',
   'Lucida Console','Consolas','Brush Script MT','Copperplate'];
 
+// costruisce la stringa "font" CSS per la filigrana a una data dimensione in px
+function wmFontString(fontPx){
+  const fam=watermark.font.indexOf(' ')>=0 ? `"${watermark.font}"` : watermark.font;
+  const style=(watermark.italic?'italic ':'')+(watermark.bold?'700 ':'normal ');
+  return `${style}${fontPx}px ${fam}, sans-serif`;
+}
+// assicura che il font della filigrana sia caricato prima di disegnarlo su un canvas
+// scollegato dal DOM (fix: la filigrana spariva in esportazione se il font non era pronto)
+async function ensureWmFont(){
+  if(!watermark.enabled) return;
+  const text=(watermark.text||'').trim();
+  if(!text) return;
+  if(!document.fonts || !document.fonts.load) return;
+  try{
+    // carica sia la dimensione "base" sia una grande (l'export usa glifi molto piu grandi)
+    await Promise.all([
+      document.fonts.load(wmFontString(64), text),
+      document.fonts.load(wmFontString(256), text)
+    ]);
+    await document.fonts.ready;
+  }catch(e){ /* font di sistema o non caricabile: si usa il fallback */ }
+}
 // disegna la filigrana su un contesto 2D dato (dimensioni in px del canvas)
 function drawWatermark(ctx, W, H){
   if(!watermark.enabled) return;
@@ -1046,10 +1123,8 @@ function drawWatermark(ctx, W, H){
   if(!text) return;
   const base=Math.min(W,H);
   const fontPx=Math.max(6, base*watermark.size/100);
-  const fam=watermark.font.indexOf(' ')>=0 ? `"${watermark.font}"` : watermark.font;
-  const style=(watermark.italic?'italic ':'')+(watermark.bold?'700 ':'normal ');
   ctx.save();
-  ctx.font=`${style}${fontPx}px ${fam}, sans-serif`;
+  ctx.font=wmFontString(fontPx);
   ctx.textBaseline='middle';
   const margin=base*watermark.margin/100;
   let x, align;
@@ -1148,6 +1223,182 @@ function setupWatermark(){
   const markActive=()=>cells.forEach(c=>c.classList.toggle('active', c.dataset.pos===watermark.pos));
   cells.forEach(c=>c.onclick=()=>{ watermark.pos=c.dataset.pos; markActive(); refresh(); });
   markActive();
+}
+
+/* ---------- Sovrapposizioni (overlay foto) ---------- */
+let selOverlay=-1;            // indice dell'overlay selezionato in state.overlays
+let ovDrag=null;             // stato del trascinamento {sx,sy,ocx,ocy}
+function overlaysEditable(){
+  return previewSrc && !cropMode && !state.showOriginal && !toolMode && state.overlays && state.overlays.length>0;
+}
+function loadOverlayFiles(files){
+  let firstNew=-1;
+  for(const f of files){
+    if(!f.type.startsWith('image/')) continue;
+    const reader=new FileReader();
+    reader.onload=ev=>{
+      const img=new Image();
+      img.onload=()=>{
+        const o={img, name:f.name, w:img.naturalWidth||img.width, h:img.naturalHeight||img.height,
+                 cx:0.5, cy:0.5, scale:0.4, rot:0, opacity:1};
+        state.overlays.push(o);
+        selOverlay=state.overlays.length-1;
+        renderOverlayList(); requestRender();
+        if(current>=0){ storeState(); scheduleThumb(); }
+      };
+      img.src=ev.target.result;
+    };
+    reader.readAsDataURL(f);
+  }
+}
+function renderOverlayList(){
+  const list=$('#overlaylist'); if(!list) return;
+  const ov=state.overlays||[];
+  $('#overlayempty').style.display=ov.length?'none':'block';
+  list.innerHTML='';
+  ov.forEach((o,idx)=>{
+    const el=document.createElement('div');
+    el.className='ovitem'+(idx===selOverlay?' active':'');
+    const cv=document.createElement('canvas'); cv.width=34; cv.height=34;
+    const cx=cv.getContext('2d');
+    const s=Math.min(34/o.w, 34/o.h), dw=o.w*s, dh=o.h*s;
+    if(o.img && o.img.width) cx.drawImage(o.img,(34-dw)/2,(34-dh)/2,dw,dh);
+    const nm=document.createElement('div'); nm.className='ovname'; nm.textContent=o.name;
+    const del=document.createElement('div'); del.className='ovx'; del.textContent='✕'; del.title='Rimuovi';
+    el.appendChild(cv); el.appendChild(nm); el.appendChild(del);
+    el.onclick=()=>{ selOverlay=idx; renderOverlayList(); requestRender(); };
+    del.onclick=e=>{ e.stopPropagation(); removeOverlay(idx); };
+    list.appendChild(el);
+  });
+  updateOverlayCtrl();
+}
+function updateOverlayCtrl(){
+  const ctrl=$('#overlayctrl'); if(!ctrl) return;
+  const o=state.overlays[selOverlay];
+  ctrl.classList.toggle('disabled', !o);
+  if(!o) return;
+  $('#ovSize').value=Math.round(o.scale*100); $('#ovSizeVal').textContent=Math.round(o.scale*100)+'%';
+  $('#ovRot').value=Math.round(o.rot);        $('#ovRotVal').textContent=Math.round(o.rot)+'°';
+  $('#ovOpacity').value=Math.round(o.opacity*100); $('#ovOpacityVal').textContent=Math.round(o.opacity*100);
+}
+function removeOverlay(idx){
+  state.overlays.splice(idx,1);
+  if(selOverlay>=state.overlays.length) selOverlay=state.overlays.length-1;
+  renderOverlayList(); requestRender();
+  if(current>=0){ storeState(); scheduleThumb(); }
+}
+function positionOverlayEdit(){
+  const cv=$('#preview'), ov=$('#overlayedit'), wr=$('#canvaswrap').getBoundingClientRect();
+  const r=cv.getBoundingClientRect();
+  ov.style.left=(r.left-wr.left)+'px'; ov.style.top=(r.top-wr.top)+'px';
+  ov.style.width=r.width+'px'; ov.style.height=r.height+'px';
+}
+function updateOverlayEdit(){
+  const ov=$('#overlayedit');
+  if(!overlaysEditable()){ ov.classList.add('hidden'); ov.style.pointerEvents='none'; return; }
+  ov.classList.remove('hidden'); ov.style.pointerEvents='auto';
+  positionOverlayEdit();
+  const cv=$('#preview'), W=cv.width, H=cv.height;
+  ov.width=W; ov.height=H;
+  const ctx=ov.getContext('2d'); ctx.clearRect(0,0,W,H);
+  const o=state.overlays[selOverlay]; if(!o) return;
+  const ow=o.scale*W, oh=ow*(o.h/o.w);
+  ctx.save();
+  ctx.translate(o.cx*W, o.cy*H);
+  if(o.rot) ctx.rotate(o.rot*Math.PI/180);
+  ctx.strokeStyle='#4a90d9'; ctx.lineWidth=Math.max(1.5, W/500);
+  ctx.setLineDash([7,5]); ctx.strokeRect(-ow/2,-oh/2,ow,oh); ctx.setLineDash([]);
+  const hs=Math.max(5, W/150); ctx.fillStyle='#fff'; ctx.strokeStyle='#4a90d9';
+  [[-ow/2,-oh/2],[ow/2,-oh/2],[-ow/2,oh/2],[ow/2,oh/2]].forEach(([hx,hy])=>{
+    ctx.fillRect(hx-hs/2,hy-hs/2,hs,hs); ctx.strokeRect(hx-hs/2,hy-hs/2,hs,hs);
+  });
+  ctx.restore();
+}
+function overlayHitTest(nx,ny){
+  const cv=$('#preview'), W=cv.width, H=cv.height;
+  const px=nx*W, py=ny*H;
+  for(let i=state.overlays.length-1;i>=0;i--){
+    const o=state.overlays[i];
+    const ow=o.scale*W, oh=ow*(o.h/o.w);
+    const dx=px-o.cx*W, dy=py-o.cy*H, a=-o.rot*Math.PI/180;
+    const lx=dx*Math.cos(a)-dy*Math.sin(a), ly=dx*Math.sin(a)+dy*Math.cos(a);
+    if(Math.abs(lx)<=ow/2 && Math.abs(ly)<=oh/2) return i;
+  }
+  return -1;
+}
+function setupOverlays(){
+  $('#btnAddOverlay').onclick=()=>$('#overlayfile').click();
+  $('#overlayfile').addEventListener('change', e=>{ loadOverlayFiles(e.target.files); e.target.value=''; });
+
+  const bind=(id,valId,fmt,apply)=>{
+    const el=$('#'+id), vl=$('#'+valId);
+    el.oninput=()=>{ const o=state.overlays[selOverlay]; if(!o) return;
+      apply(o, parseFloat(el.value)); vl.textContent=fmt(parseFloat(el.value)); requestRender(); };
+    el.addEventListener('change',()=>{ if(current>=0){ storeState(); scheduleThumb(); } });
+  };
+  bind('ovSize','ovSizeVal',v=>Math.round(v)+'%', (o,v)=>o.scale=v/100);
+  bind('ovRot','ovRotVal',v=>Math.round(v)+'°', (o,v)=>o.rot=v);
+  bind('ovOpacity','ovOpacityVal',v=>String(Math.round(v)), (o,v)=>o.opacity=v/100);
+
+  $('#btnOverlayDel').onclick=()=>{ if(selOverlay>=0) removeOverlay(selOverlay); };
+  $('#btnOverlayDup').onclick=()=>{
+    const o=state.overlays[selOverlay]; if(!o) return;
+    const c={...o, cx:Math.min(1,o.cx+0.04), cy:Math.min(1,o.cy+0.04)};
+    state.overlays.push(c); selOverlay=state.overlays.length-1;
+    renderOverlayList(); requestRender(); if(current>=0){ storeState(); scheduleThumb(); }
+  };
+  $('#btnOverlayFront').onclick=()=>{
+    const o=state.overlays[selOverlay]; if(!o) return;
+    state.overlays.splice(selOverlay,1); state.overlays.push(o);
+    selOverlay=state.overlays.length-1;
+    renderOverlayList(); requestRender(); if(current>=0){ storeState(); scheduleThumb(); }
+  };
+  $('#btnOverlayAll').onclick=applyOverlaysToSelected;
+
+  const ov=$('#overlayedit');
+  ov.addEventListener('pointerdown', e=>{
+    const r=ov.getBoundingClientRect();
+    const nx=(e.clientX-r.left)/r.width, ny=(e.clientY-r.top)/r.height;
+    const hit=overlayHitTest(nx,ny);
+    if(hit>=0){ selOverlay=hit; renderOverlayList(); }
+    const o=state.overlays[selOverlay]; if(!o){ requestRender(); return; }
+    ov.setPointerCapture(e.pointerId);
+    ovDrag={sx:nx, sy:ny, ocx:o.cx, ocy:o.cy};
+    requestRender();
+  });
+  ov.addEventListener('pointermove', e=>{
+    if(!ovDrag) return;
+    const o=state.overlays[selOverlay]; if(!o) return;
+    const r=ov.getBoundingClientRect();
+    const nx=(e.clientX-r.left)/r.width, ny=(e.clientY-r.top)/r.height;
+    o.cx=Math.max(-0.2, Math.min(1.2, ovDrag.ocx+(nx-ovDrag.sx)));
+    o.cy=Math.max(-0.2, Math.min(1.2, ovDrag.ocy+(ny-ovDrag.sy)));
+    requestRender();
+  });
+  const endDrag=()=>{ if(ovDrag){ ovDrag=null; if(current>=0){ storeState(); scheduleThumb(); } } };
+  ov.addEventListener('pointerup', endDrag);
+  ov.addEventListener('pointercancel', endDrag);
+  ov.addEventListener('wheel', e=>{
+    const o=state.overlays[selOverlay]; if(!o) return;
+    e.preventDefault();
+    const f=e.deltaY<0?1.06:0.94;
+    o.scale=Math.max(0.03, Math.min(4, o.scale*f));
+    updateOverlayCtrl(); requestRender();
+    clearTimeout(ov._wt); ov._wt=setTimeout(()=>{ if(current>=0){ storeState(); scheduleThumb(); } },200);
+  }, {passive:false});
+}
+function applyOverlaysToSelected(){
+  if(current<0) return;
+  if(!state.overlays.length){ flashMsg('Nessuna sovrapposizione da applicare'); return; }
+  storeState();
+  let targets=photos.filter(p=>p.sel && p!==photos[current]);
+  if(!targets.length) targets=photos.filter(p=>p!==photos[current]);
+  if(!targets.length){ flashMsg('Non ci sono altre foto nel catalogo'); return; }
+  for(const ph of targets){
+    ph.overlays=state.overlays.map(o=>({...o}));   // condivide il bitmap, clona la trasformazione
+    updateThumbFor(ph);
+  }
+  flashMsg(`Sovrapposizioni applicate a ${targets.length} foto`);
 }
 
 /* ---------- Cronologia ---------- */
@@ -1308,11 +1559,12 @@ function storeState(){
   ph.params=state.params; ph.angle=state.angle; ph.crop=state.crop;
   ph.history=state.history; ph.histIndex=state.histIndex;
   ph.local=state.local; ph.redeye=state.redeye;
+  ph.overlays=state.overlays;
   ph.base=baseImage;
 }
 function addPhoto(base, name){
   const photo={name, base, params:defaultParams(), angle:0, crop:null,
-    local:newLocal(), redeye:[],
+    local:newLocal(), redeye:[], overlays:[],
     history:[], histIndex:0, sel:false, el:null};
   photo.history.push({label:'Foto aperta', params:JSON.parse(JSON.stringify(photo.params)), angle:0, crop:null});
   photos.push(photo);
@@ -1344,10 +1596,12 @@ function switchPhoto(i){
   baseImage=ph.base;
   state.params=ph.params; state.angle=ph.angle; state.crop=ph.crop;
   state.local=ph.local||newLocal(); state.redeye=ph.redeye||[];
+  state.overlays=ph.overlays||(ph.overlays=[]);
   state.history=ph.history; state.histIndex=ph.histIndex;
+  selOverlay=state.overlays.length?0:-1;
   photos.forEach(p=>p.el.classList.toggle('current', p===ph));
   $('#imginfo').textContent=`${i+1}/${photos.length} — ${ph.name} — ${ph.base.width}×${ph.base.height}`;
-  rebuildPreviewSrc(); syncAll(); render(); renderHistory();
+  rebuildPreviewSrc(); syncAll(); render(); renderHistory(); renderOverlayList();
 }
 function updateThumbFor(ph){
   if(photos[current]===ph) storeState();
@@ -1387,6 +1641,7 @@ function jpgName(n){ return n.replace(/\.[^.]+$/,'')+'_mod.jpg'; }
 async function exportSelectedZip(){
   if(!photos.length) return;
   storeState();
+  await ensureWmFont();                          // font pronto prima del disegno (fix filigrana)
   let sel=photos.filter(p=>p.sel);
   if(!sel.length) sel=photos.slice();
   const btn=$('#btnExportZip');
@@ -1446,29 +1701,30 @@ function loadImageFiles(files){
   for(const f of files) if(f.type.startsWith('image/')) loadImageFile(f);
 }
 
-function exportJPEG(){
+async function exportJPEG(){
   if(!baseImage) return;
   const btn=$('#btnExport');
   btn.disabled=true; btn.textContent='Elaborazione…';
-  setTimeout(()=>{
-    try{
-      const full=applyCrop(buildGeomCanvas(Math.max(baseImage.width,baseImage.height)));
-      const ctx=full.getContext('2d');
-      const img=ctx.getImageData(0,0,full.width,full.height);
-      processImageData(img, state.params, 1);
-      if(localActive()) applyLocalAdjust(img, state.local.params, buildMaskBuffer(full.width,full.height,state.local.dabs));
-      if(state.redeye.length) applyRedeye(img, full.width, full.height, state.redeye);
-      sharpenImageData(img, state.params.sharpen);
-      ctx.putImageData(img,0,0);
-      drawWatermark(ctx, full.width, full.height);
-      const a=document.createElement('a');
-      a.download=current>=0? jpgName(photos[current].name) : 'foto_modificata.jpg';
-      a.href=full.toDataURL('image/jpeg',0.92);
-      a.click();
-    } finally {
-      btn.disabled=false; btn.textContent='⬇ Esporta JPEG';
-    }
-  },30);
+  try{
+    await ensureWmFont();                       // font pronto prima del disegno (fix filigrana)
+    await new Promise(r=>setTimeout(r,30));
+    const full=applyCrop(buildGeomCanvas(Math.max(baseImage.width,baseImage.height)));
+    const ctx=full.getContext('2d');
+    const img=ctx.getImageData(0,0,full.width,full.height);
+    processImageData(img, state.params, 1);
+    if(localActive()) applyLocalAdjust(img, state.local.params, buildMaskBuffer(full.width,full.height,state.local.dabs));
+    if(state.redeye.length) applyRedeye(img, full.width, full.height, state.redeye);
+    sharpenImageData(img, state.params.sharpen);
+    ctx.putImageData(img,0,0);
+    drawOverlays(ctx, full.width, full.height, state.overlays);
+    drawWatermark(ctx, full.width, full.height);
+    const a=document.createElement('a');
+    a.download=current>=0? jpgName(photos[current].name) : 'foto_modificata.jpg';
+    a.href=full.toDataURL('image/jpeg',0.92);
+    a.click();
+  } finally {
+    btn.disabled=false; btn.textContent='⬇ Esporta JPEG';
+  }
 }
 
 /* ---------- Strumenti locali (pennello / gomma / occhi rossi) ---------- */
@@ -1616,12 +1872,14 @@ function deletePhoto(i){
   if(!photos.length){
     current=-1; baseImage=null; previewSrc=null;
     const cv=$('#preview'); cv.width=0; cv.height=0;
-    state.params=defaultParams(); state.local=newLocal(); state.redeye=[]; state.history=[]; state.histIndex=-1;
+    state.params=defaultParams(); state.local=newLocal(); state.redeye=[]; state.overlays=[]; state.history=[]; state.histIndex=-1;
+    selOverlay=-1;
     $('#imginfo').textContent='';
     $('#droptip').classList.remove('hidden');
     const hx=$('#histo').getContext('2d'); hx.clearRect(0,0,$('#histo').width,$('#histo').height);
     $('#localoverlay').classList.add('hidden');
-    renderHistory(); updateSelCount(); updateLocalUI();
+    $('#overlayedit').classList.add('hidden');
+    renderHistory(); updateSelCount(); updateLocalUI(); renderOverlayList();
     flashMsg('Foto eliminata — catalogo vuoto');
     return;
   }
@@ -1650,7 +1908,7 @@ function setCompare(on){
 /* ---------- Init ---------- */
 function init(){
   buildSliders(); buildHSL(); buildCurveUI(); buildPresets(); setupWatermark(); setupCropEvents();
-  buildLocalSliders(); setupLocalTools();
+  buildLocalSliders(); setupLocalTools(); setupOverlays();
 
   $('#btnOpen').onclick=()=>$('#fileinput').click();
   $('#fileinput').addEventListener('change', e=>{ loadImageFiles(e.target.files); e.target.value=''; });
