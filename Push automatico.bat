@@ -52,12 +52,15 @@ if errorlevel 1 (
   exit /b 1
 )
 
+REM --- assicura che il ramo locale si chiami main ---
+git branch -M main
+
 echo.
-echo Push in corso...
+echo Push in corso su main...
 git push
 if errorlevel 1 (
-  echo Upstream non impostato: provo a collegarlo a origin...
-  git push -u origin HEAD
+  echo Upstream non impostato: collego il ramo a origin/main...
+  git push -u origin main
   if errorlevel 1 (
     echo.
     echo [ERRORE] push fallito. Controlla il remote e la connessione.
